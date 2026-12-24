@@ -45,7 +45,6 @@ chmod 700 "$OUT" "$JSDIR" 2>/dev/null || true
 log() { echo "[js] $*" >&2; }
 # Temp files are removed on every exit path, including a signal during the download.
 trap 'rm -f "$OUT/.js_input.txt" "$OUT/.js_scoped.txt" "$OUT/.scope_roots.txt" "$OUT/.map_candidates.txt" "$OUT/.map_candidates.txt.new" "$OUT/.map_declared.txt"' EXIT
-log() { echo "[js] $*" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 # Prefer metho's final deliverable; fall back to per-root crawler files for old results.
@@ -125,7 +124,7 @@ while IFS= read -r url; do
     sleep "$SLEEP"
 done < "$SCOPED"
 rm -f "$SCOPED"
-log "downloaded $ok non-empty in-scope bundle(s)"
+log "downloaded $ok non-empty bundle(s)"
 
 # ── Source maps ───────────────────────────────────────────────────────────────
 # Candidate 1: the map each downloaded script declares in its own `sourceMappingURL=`

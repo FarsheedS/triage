@@ -162,8 +162,8 @@ while IFS= read -r url; do
     fi
 
     # ── 3. sitemap.xml ───────────────────────────────────────────────────────
-    # Any http(s) sitemap advertised in robots.txt is fetched (heads-up logged if
-    # it points to a different host) — this is a recon tool, maximise coverage.
+    # The site's own sitemap is fetched. A sitemap advertised in robots.txt on a
+    # different host is skipped with a heads-up (scope: never fetch another host).
     sm_urls=("$origin/sitemap.xml")
     adv=$(printf '%s' "$rob" | tr -d '\r' | awk 'tolower($1)=="sitemap:"{print $2; exit}')
     if [[ -n "$adv" ]]; then
@@ -171,7 +171,7 @@ while IFS= read -r url; do
             http://*|https://*)
                 ah=$(url_host "$adv")
                 if [[ "$ah" != "$host" ]]; then
-                    log "heads-up: sitemap points to another host: $adv — skipped (not in scope)"
+                    log "heads-up: sitemap points to a different host: $adv — skipped"
                 else
                     sm_urls+=("$adv")
                 fi ;;

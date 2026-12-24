@@ -118,6 +118,8 @@ rows = [  # path, severity, protocol, cvss, strength, tags
     ("default-logins/vendor/x.yaml", "critical", "http", 9, "normal", ["default-login"]),
     ("technologies/wp-user-enum.yaml", "info", "http", 0, "strong", ["wordpress"]),
     ("cves/2021/CVE-9.yaml", "critical", "http", 10, "strong", ["exposure", "wordpress", "cve"]),
+    ("fuzz/backup.yaml", "high", "http", 9, "normal", ["exposure", "fuzz"]),
+    ("oob/x.yaml", "medium", "http", 5, "oob", ["exposure"]),
 ] + [(f"cves/2021/CVE-{i}.yaml", "high", "http", 9, "normal", ["wordpress", "cve"]) for i in range(10)]
 for path, sev, proto, cvss, st, tags in rows:
     con.execute("INSERT INTO templates VALUES (?,?,?,?,?,?,?,?,?)", (path, path, sev, proto, cvss, "wordpress" if "wordpress" in tags else "", "", st, ""))
@@ -230,6 +232,17 @@ assert set(cdn) == core_paths and set(cdn.values()) == {"generic-core"}, cdn
 assert set(core_paths) <= set(selfh) and len(selfh) > len(cdn), (len(selfh), len(cdn))
 edge = plan["edge403.app.example.com"]
 assert set(edge) == core_paths, ("CDN-fronted 403 host must get the core only", sorted(edge))
+# Noisy templates stay in the plan, split into noisy-* groups; normal groups never carry them.
+plan_dir = WORK / "out" / "nuclei" / "plan"
+noisy_tpls = set()
+for f in plan_dir.glob("noisy-*.templates.txt"):
+    noisy_tpls |= set(f.read_text().split())
+assert {"default-logins/vendor/x.yaml", "fuzz/backup.yaml", "oob/x.yaml"} <= noisy_tpls, noisy_tpls
+for f in plan_dir.glob("*.templates.txt"):
+    if not f.name.startswith("noisy-"):
+        assert not (set(f.read_text().split()) & noisy_tpls), f"normal group carries noisy templates: {f}"
+assert any(f.name.startswith("noisy-") and "self.app.example.com" in f.read_text()
+           for f in plan_dir.glob("noisy-*.targets.txt")), "self-hosted host's noisy group missing"
 print("PLAN-OK")
 PY
 )
@@ -259,6 +272,15 @@ grep -q -- '-ept "$EX_PROTO"' "$HERE/lib/run_nuclei.sh" && grep -q -- '-etags "$
   && ok "nuclei executor applies the exclusions" || no "executor does not apply the exclusions"
 ! grep -vE '^[[:space:]]*#' "$HERE/lib/run_nuclei.sh" | grep -qE -- ' -(severity|pt|ni)( |$)' \
   && ok "nuclei executor adds no severity/protocol/network filter of its own" || no "executor restricts the plan"
+# Noisy-rate-limit wiring: validated in run.sh, clamped in the executor, passed to nuclei.
+"$HERE/run.sh" "$RECON" --no-scans --noisy-rate-limit 0 --out "$TMP/badnoisy" >/dev/null 2>&1; [ $? -eq 2 ] \
+  && ok "--noisy-rate-limit 0 → exit 2" || no "bad noisy rate not rejected"
+grep -q -- '--noisy-rate-limit "$NOISY_RATE"' "$HERE/run.sh" && grep -q -- '--noisy-rate-limit' "$HERE/lib/run_nuclei.sh" \
+  && ok "run.sh routes --noisy-rate-limit to the executor" || no "--noisy-rate-limit not routed"
+[[ "$(sed -n 's/^.*NOISY_RATE="${NOISY_RATE:-\([0-9]*\)}".*$/\1/p' "$HERE/lib/run_nuclei.sh")" == "5" ]] \
+  && ok "executor noisy-rate default is 5" || no "executor noisy-rate default wrong"
+grep -q 'COMMON_NOISY=.*-rate-limit "$NOISY_RATE"' "$HERE/lib/run_nuclei.sh" \
+  && ok "noisy groups run at the noisy rate, not the global rate" || no "noisy groups not throttled"
 
 echo "── sensitive-path probe: signature match only, soft-404 is not an exposure ──"
 PT="$TMP/probe"; mkdir -p "$PT/bin" "$PT/recon/phase1/app.example.com" "$PT/hunt"
@@ -612,10 +634,54 @@ grep -qv 'vendor-example' "$E2/out/brute/inject_urls.txt" && grep -q 'vendor-exa
 ! grep -q 'out-of-scope' "$E2/out/brute/commands.sh" && ok "commands.sh does not read the out-of-root lists" || no "commands.sh uses out-of-root URLs"
 pm=$(stat -f '%Lp' "$E2/out/paths.csv" "$E2/out/brute/inject_urls.txt" | sort -u | tr '\n' ' ')
 [[ "$pm" == "600 " ]] && ok "URL lists with query values are readable by the owner only (0600)" || no "URL list permissions: $pm"
+# GraphQL endpoints are scope-filtered too; both files are always written (0600).
+GQ="$TMP/gql"; rm -rf "$GQ"; mkdir -p "$GQ/recon/final" "$GQ/out"
+: > "$GQ/recon/final/final_all_domains.txt"; : > "$GQ/recon/final/final_httpx_metadata.json"
+printf 'confidence,host,label,url,source\nhigh,app.example.com,graphql,https://app.example.com/graphql,katana\nhigh,other.example.org,graphql,https://other.example.org/api/graphql,katana\n' > "$GQ/out/paths.csv"
+TRIAGE_SCOPE_ROOTS=app.example.com python3 -I "$HERE/lib/brute_prep.py" "$GQ/recon" --out "$GQ/out" >/dev/null 2>&1
+gq_in=$(cat "$GQ/out/brute/graphql_endpoints.txt" 2>/dev/null)
+gq_out=$(cat "$GQ/out/brute/graphql_endpoints_out-of-scope.txt" 2>/dev/null)
+[[ "$gq_in" == "https://app.example.com/graphql" && "$gq_out" == "https://other.example.org/api/graphql" ]] \
+  && ok "graphql endpoints are scope-filtered into separate in/out-of-scope files" \
+  || no "graphql scope filter wrong: in=[$gq_in] out=[$gq_out]"
+gq_pm=$(stat -f '%Lp' "$GQ/out/brute/graphql_endpoints.txt" "$GQ/out/brute/graphql_endpoints_out-of-scope.txt" 2>/dev/null | sort -u | tr '\n' ' ')
+[[ "$gq_pm" == "600 " ]] && ok "graphql endpoint files are owner-only (0600) and always written" || no "graphql file permissions: $gq_pm"
 # A dry run must not touch the previous scan's output.
 printf '{"keep":1}\n' > "$E2/out/nuclei/raw/keep.jsonl"
 bash "$HERE/lib/run_nuclei.sh" "$E2/out" --dry-run >/dev/null 2>&1
 [[ -s "$E2/out/nuclei/raw/keep.jsonl" ]] && ok "--dry-run keeps the previous scan output" || no "--dry-run deleted previous findings"
+# Noisy groups reach nuclei at --noisy-rate-limit with -c 1 / -bulk-size 1; normal groups
+# keep --rate-limit; -itags fuzz is added unless fuzz is actually excluded; --deep uses the
+# noisy throttle for default-login and the `panel` tag for the generic sweep.
+NQ="$TMP/nucargs"; rm -rf "$NQ"; mkdir -p "$NQ/bin" "$NQ/h/nuclei/plan" "$NQ/recon/final"
+cat > "$NQ/bin/nuclei" <<'FAKENQ'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_NUCLEI_LOG"
+exit 0
+FAKENQ
+chmod +x "$NQ/bin/nuclei"
+printf '/x/a.yaml\n' > "$NQ/h/nuclei/plan/aaa.templates.txt"; printf 'https://a.example.com\n' > "$NQ/h/nuclei/plan/aaa.targets.txt"; printf 'https://a.example.com\n' > "$NQ/h/nuclei/plan/aaa.hosts.txt"
+printf '/x/b.yaml\n' > "$NQ/h/nuclei/plan/noisy-bbb.templates.txt"; printf 'https://a.example.com\n' > "$NQ/h/nuclei/plan/noisy-bbb.targets.txt"; printf 'https://a.example.com\n' > "$NQ/h/nuclei/plan/noisy-bbb.hosts.txt"
+printf 'https://a.example.com\n' > "$NQ/recon/final/final_live_web_servers.txt"
+: > "$NQ/log1"
+PATH="$NQ/bin:$PATH" FAKE_NUCLEI_LOG="$NQ/log1" bash "$HERE/lib/run_nuclei.sh" "$NQ/h" --rate-limit 60 --noisy-rate-limit 3 >/dev/null 2>&1
+nq_norm=$(grep 'aaa.templates.txt' "$NQ/log1"); nq_noisy=$(grep 'noisy-bbb.templates.txt' "$NQ/log1")
+[[ "$nq_norm" == *"-rate-limit 60"* && "$nq_noisy" == *"-rate-limit 3 -bulk-size 1 -c 1"* ]] \
+  && ok "executor: noisy group runs at --noisy-rate-limit (c 1, bulk 1), normal at --rate-limit" \
+  || no "noisy rate not applied: norm=[$nq_norm] noisy=[$nq_noisy]"
+[[ "$nq_norm" == *"-itags fuzz"* ]] && ok "executor includes fuzz-tag templates (nuclei default ignore overridden)" || no "-itags fuzz missing from nuclei args"
+: > "$NQ/log2"
+PATH="$NQ/bin:$PATH" FAKE_NUCLEI_LOG="$NQ/log2" bash "$HERE/lib/run_nuclei.sh" "$NQ/h" --rate-limit 60 --exclude-tags dos,fuzz >/dev/null 2>&1
+! grep -q -- '-itags fuzz' "$NQ/log2" && ok "fuzz excluded via --exclude-tags is not re-included by -itags" || no "-itags fuzz overrode an explicit fuzz exclusion"
+: > "$NQ/log3"; nq_out=$(PATH="$NQ/bin:$PATH" FAKE_NUCLEI_LOG="$NQ/log3" bash "$HERE/lib/run_nuclei.sh" "$NQ/h" --rate-limit 5 --noisy-rate-limit 50 2>&1)
+grep -q 'clamping to 5' <<< "$nq_out" && grep 'noisy-bbb.templates.txt' "$NQ/log3" | grep -q -- '-rate-limit 5 ' \
+  && ok "noisy rate above --rate-limit is clamped to --rate-limit" || no "noisy rate not clamped: $nq_out"
+: > "$NQ/log4"
+PATH="$NQ/bin:$PATH" FAKE_NUCLEI_LOG="$NQ/log4" bash "$HERE/lib/run_nuclei.sh" "$NQ/h" --deep --recon "$NQ/recon" --rate-limit 60 --noisy-rate-limit 3 >/dev/null 2>&1
+grep -q -- '-tags default-login' "$NQ/log4" && grep -- '-tags default-login' "$NQ/log4" | grep -q -- '-rate-limit 3 -bulk-size 1 -c 1' \
+  && grep -q -- '-tags exposure,misconfig,panel,takeover' "$NQ/log4" \
+  && ok "--deep: default-login uses the noisy throttle and the generic sweep uses the panel tag" \
+  || no "--deep sweep misconfigured: $(tr '\n' '|' < "$NQ/log4")"
 # Stale outputs of every kind are removed on a zero-network re-run; the index stays.
 md5_before=$(md5f "$E2/out/nuclei/template_index.db")
 mkdir -p "$E2/out/pr-templates" "$E2/out/brute/out" "$E2/out/checks"; printf 'x\n' > "$E2/out/nuclei/findings.tsv"
@@ -669,6 +735,14 @@ PATH="$PT/bin:$PATH" bash "$HERE/lib/sensitive_probe.sh" "$PO/recon" "$PO/hunt" 
 probed2=$(cut -f1 "$PO/hunt/checks/sensitive_paths.tsv" | grep -v '^host$' | sort -u)
 [[ "$probed2" == "https://www.app.example.com" ]] && ok "probe uses the root status of CDN-fronted hosts too (live-host rows)" \
   || no "CDN-fronted 403 host probed first: $probed2"
+# Scope heads-up: hosts outside --scope-roots are counted and reported, never dropped.
+PSO="$TMP/probescope"; mkdir -p "$PSO/recon/phase1/app.example.com" "$PSO/hunt"
+printf 'https://app.example.com/\nhttps://other.example.org/\n' > "$PSO/recon/phase1/app.example.com/live_subdomains_final.txt"
+po_out=$(PATH="$PT/bin:$PATH" bash "$HERE/lib/sensitive_probe.sh" "$PSO/recon" "$PSO/hunt" --rate-limit 5000 --limit 2 --scope-roots app.example.com 2>&1)
+[[ "$po_out" == *"heads-up: 1 of 2 host(s) to probe are outside [app.example.com]"* ]] \
+  && grep -q 'other.example.org' "$PSO/hunt/checks/sensitive_paths.tsv" \
+  && ok "probe reports out-of-root hosts as a heads-up and still probes them" \
+  || no "probe scope heads-up missing or hosts dropped: $po_out"
 
 echo "── fallback: unfinished run (no final/) is still triaged ──"
 UR="$TMP/unfinished"; rm -rf "$UR"; mkdir -p "$UR/final" "$UR/phase1/app.example.com"

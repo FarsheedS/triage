@@ -33,7 +33,7 @@ grouped so nuclei runs once per group rather than once per template.
 Outputs (under <hunt_dir>/nuclei/):
     target_plan.tsv            template -> hosts -> reason  (the audit trail)
     plan/summary.md            human-readable plan
-    plan/<hash>.templates.txt  explicit -t list for one group
+    plan/<hash>.templates.txt  explicit -t list for one group (noisy-<hash> for noisy groups)
     plan/<hash>.targets.txt    the hosts in that group
 """
 from __future__ import annotations

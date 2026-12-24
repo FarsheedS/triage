@@ -165,8 +165,11 @@ def main():
         h = (u.split("://", 1)[-1].split("/", 1)[0].split(":")[0]).lower()
         (gql_in if C.in_scope(h, scope, roots) else gql_out).append(u)
     (brute / "graphql_endpoints.txt").write_text("".join(u + "\n" for u in gql_in))
-    if gql_out:
-        (brute / "graphql_endpoints_out-of-scope.txt").write_text("".join(u + "\n" for u in gql_out))
+    (brute / "graphql_endpoints.txt").chmod(0o600)
+    (brute / "graphql_endpoints_out-of-scope.txt").write_text("".join(u + "\n" for u in gql_out))
+    (brute / "graphql_endpoints_out-of-scope.txt").chmod(0o600)
+    if gql_in or gql_out:
+        print(f"[brute] graphql: {len(gql_in)} in-scope, {len(gql_out)} out-of-scope endpoint(s)")
 
     # ── ready-to-run commands (raw template; only integer rate is substituted) ──
     cmd_text = COMMANDS.replace("__RATE__", str(rate)).replace("__RATE_MS__", str(rate_ms))

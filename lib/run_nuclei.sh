@@ -94,16 +94,21 @@ COMMON_BASE=(
         ${EX_PROTO_ARGS[@]+"${EX_PROTO_ARGS[@]}"} ${EX_TAGS_ARGS[@]+"${EX_TAGS_ARGS[@]}"}
         -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Safari/537.36"
         -timeout 5 -retries 1 -mhe 30 -duc -silent -jsonl -omit-raw
-        -no-color
-        # nuclei's built-in ignore list drops the `fuzz` tag by default; the planner
-        # deliberately selects fuzz templates (wordpress/backup/config) — include them.
-        -itags fuzz)
+        -no-color)
+# nuclei's built-in ignore list drops the `fuzz` tag by default; the planner
+# deliberately selects fuzz templates (wordpress/backup/config), so include it —
+# unless the operator explicitly excluded `fuzz` in the config/--exclude-tags.
+case ",${EX_TAGS}," in
+    *,fuzz,*) : ;;
+    *) COMMON_BASE+=(-itags fuzz) ;;
+esac
 COMMON=("${COMMON_BASE[@]}" -rate-limit "$RATE" -bulk-size "$NUC_CONC" -c "$NUC_CONC")
 # Noisy groups (default-login / fuzz / OAST-interactsh templates) are planned by
 # plan_targets.py with a "noisy-" key prefix. They stay ON by default, but run at a
 # lower rate/concurrency so credential attempts and callbacks are less likely to get
 # the source IP blocked. Override with --noisy-rate-limit / NOISY_RATE.
-COMMON_NOISY=("${COMMON_BASE[@]}" -rate-limit "$NOISY_RATE" -bulk-size 1 -c 1)
+# (COMMON_NOISY is assembled after the --headless handling below so it inherits -headless.)
+
 
 # headless templates (DOM XSS and friends) need a browser: nuclei skips them silently
 # unless -headless is passed, and downloads a headless Chrome the first time it is used.
@@ -121,6 +126,8 @@ else
         done | wc -l | tr -d ' ')
     [[ "$n_headless" -gt 0 ]] && log "NOTE: $n_headless selected headless template(s) were skipped — pass --headless to run them (nuclei downloads a browser once)"
 fi
+COMMON_NOISY=("${COMMON_BASE[@]}" -rate-limit "$NOISY_RATE" -bulk-size 1 -c 1)
+[[ "$HEADLESS" == 1 ]] && COMMON_NOISY+=(-headless)
 
 run_group() {  # $1=templates.txt $2=targets.txt $3=out.jsonl
     local tpl="$1" tgt="$2" out="$3"
@@ -191,9 +198,14 @@ if [[ "$DEEP" == 1 ]]; then
         if [[ "$DRY_RUN" == 1 ]]; then
             log "dry-run: deep sweep skipped"
         else
-            nuclei -l "$LIVE" -tags exposure,misconfig,default-login,panel,takeover \
+            nuclei -l "$LIVE" -tags exposure,misconfig,panel,takeover \
                 "${COMMON[@]}" -o "$RAW/deep_generic.jsonl" 2>>"$NUC/nuclei.log" \
                 || { n_failed=$((n_failed+1)); log "WARNING: deep generic sweep exited non-zero"; }
+            # default-login templates are noisy: deep sweep keeps them on the noisy
+            # rate/concurrency instead of the global rate (same throttle as the fast path).
+            nuclei -l "$LIVE" -tags default-login \
+                "${COMMON_NOISY[@]}" -o "$RAW/deep_default_login.jsonl" 2>>"$NUC/nuclei.log" \
+                || { n_failed=$((n_failed+1)); log "WARNING: deep default-login sweep exited non-zero"; }
             nuclei -l "$LIVE" -tags cve "${COMMON[@]}" \
                 -o "$RAW/deep_cve.jsonl" 2>>"$NUC/nuclei.log" \
                 || { n_failed=$((n_failed+1)); log "WARNING: deep CVE sweep exited non-zero"; }
