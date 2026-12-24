@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # sensitive_probe.sh — STAGE 5c: deterministic sensitive-path probe.
 #
-#   ./sensitive_probe.sh <recon_dir> <hunt_dir> [--rate-limit N] [--limit N]
+#   ./sensitive_probe.sh <recon_dir> <hunt_dir> [--rate-limit N] [--limit N] [--scope-roots LIST]
 #
 # One plain GET per (host, path) for a short list of well-known sensitive paths
 # (.env, .git/HEAD, backups, swagger, actuator, phpinfo, ...). No payloads, no
@@ -18,14 +18,15 @@
 # Hosts are probed interesting-name-first and capped by --limit (default 400; 0 disables).
 set -uo pipefail
 
-RECON="${1:?usage: sensitive_probe.sh <recon_dir> <hunt_dir> [--rate-limit N] [--limit N]}"
+RECON="${1:?usage: sensitive_probe.sh <recon_dir> <hunt_dir> [--rate-limit N] [--limit N] [--scope-roots LIST]}"
 HUNT="${2:?}"
 shift 2 || true
-RATE=60 LIMIT=400
+RATE=60 LIMIT=400 SCOPE_ROOTS=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --rate-limit) RATE="${2:?}"; shift ;;
         --limit) LIMIT="${2:?}"; shift ;;
+        --scope-roots) SCOPE_ROOTS="${2:-}"; shift ;;
         *) echo "unknown arg: $1" >&2; exit 2 ;;
     esac
     shift
@@ -139,6 +140,18 @@ awk -F'\t' 'FILENAME == ARGV[1] {
 rm -f "$OUT/.probe_all.txt"
 n_hosts=$(wc -l < "$HOSTS" | tr -d '[:space:]')
 if [[ "$n_hosts" -eq 0 ]]; then log "no live web servers to probe — skipping"; exit 0; fi
+# Scope is heads-up only (matches the rest of triage): report how many of the hosts
+# to be probed are outside the authorized roots, but do not drop them.
+if [[ -n "$SCOPE_ROOTS" ]]; then
+    n_out=$(awk -v roots="$SCOPE_ROOTS" '
+        BEGIN { n=split(roots, r, ","); for (i=1;i<=n;i++){gsub(/^[ \t]+|[ \t]+$/, "", r[i]); r[i]=tolower(r[i])} }
+        {
+            h=$0; sub(/^[a-zA-Z]+:\/\//,"",h); sub(/[\/?#].*/,"",h); sub(/:[0-9]+$/,"",h); h=tolower(h)
+            for (i=1;i<=n;i++) if (r[i] != "" && (h==r[i] || (length(h)>length(r[i])+1 && substr(h,length(h)-length(r[i]))=="." r[i]))) {next}
+            print
+        }' "$HOSTS" | wc -l | tr -d ' ')
+    [[ "$n_out" -gt 0 ]] && log "heads-up: ${n_out} of ${n_hosts} host(s) to probe are outside [${SCOPE_ROOTS}] — still probing (scope is heads-up only)"
+fi
 log "probing $n_hosts live host(s) (interesting names first, limit $LIMIT) — $(wc -l < "$PROBE_PATHS" 2>/dev/null || echo '?') path(s) each, rate ${RATE}/s"
 
 

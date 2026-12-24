@@ -2,7 +2,7 @@
 # run_nuclei.sh — STAGE 4: execute the prepared plan.
 #
 #   ./run_nuclei.sh <hunt_dir> [--deep] [--dry-run] [--rate-limit N] [--headless]
-#                     [--exclude-tags a,b] [--exclude-protocols a,b]
+#                     [--exclude-tags a,b] [--exclude-protocols a,b] [--noisy-rate-limit N]
 #
 # Fast path: one nuclei process per run *group* from STAGE 3, each with an explicit
 # `-t <template-list>` — so a host only ever sees templates its own fingerprint
@@ -20,16 +20,17 @@ HUNT="${1:?usage: run_nuclei.sh <hunt_dir> [--deep] [--dry-run] [--rate-limit N]
 shift || true
 # Standalone defaults are the values of config/tech_map.yaml; run.sh passes the config's
 # exclude_tags / exclude_protocols explicitly, so planner and executor cannot drift apart.
-DEEP=0 DRY_RUN=0 HEADLESS=0 RATE=60 RECON="" SCOPE_ROOTS=""
+DEEP=0 DRY_RUN=0 HEADLESS=0 RATE=60 RECON="" SCOPE_ROOTS="" NOISY_RATE="${NOISY_RATE:-5}"
 EX_TAGS="dos,creds-stuffing,token-spray,osint" EX_PROTO="file,code"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --deep) DEEP=1 ;;
         --headless) HEADLESS=1 ;;
-        --exclude-tags) EX_TAGS="${2:?}"; shift ;;
-        --exclude-protocols) EX_PROTO="${2:?}"; shift ;;
+        --exclude-tags) EX_TAGS="${2:-}"; shift ;;
+        --exclude-protocols) EX_PROTO="${2:-}"; shift ;;
         --dry-run) DRY_RUN=1 ;;
         --rate-limit) RATE="${2:?}"; shift ;;
+        --noisy-rate-limit) NOISY_RATE="${2:?}"; shift ;;
         --recon) RECON="${2:?}"; shift ;;
         --scope-roots) SCOPE_ROOTS="${2:-}"; shift ;;
         *) echo "unknown arg: $1" >&2; exit 2 ;;
@@ -41,6 +42,13 @@ if ! [[ "$RATE" =~ ^[1-9][0-9]*$ ]]; then
 fi
 if [[ "$RATE" -gt 5 ]]; then
     echo "[nuclei] WARNING: rate ${RATE}/s is above 5 rps — verify the program permits it" >&2
+fi
+if ! [[ "$NOISY_RATE" =~ ^[1-9][0-9]*$ ]]; then
+    echo "[nuclei] invalid --noisy-rate-limit: $NOISY_RATE" >&2; exit 2
+fi
+if [[ "$NOISY_RATE" -gt "$RATE" ]]; then
+    echo "[nuclei] heads-up: noisy rate ${NOISY_RATE}/s is above the global rate ${RATE}/s — clamping to ${RATE}" >&2
+    NOISY_RATE="$RATE"
 fi
 
 NUC="$HUNT/nuclei"
@@ -80,12 +88,19 @@ NUC_CONC=25
 # An empty list (passed by run.sh when the config leaves it empty) excludes nothing.
 EX_PROTO_ARGS=(); [[ -n "$EX_PROTO" ]] && EX_PROTO_ARGS=(-ept "$EX_PROTO")
 EX_TAGS_ARGS=(); [[ -n "$EX_TAGS" ]] && EX_TAGS_ARGS=(-etags "$EX_TAGS")
-COMMON=(
+# Shared flags for every group; the rate/concurrency pair is added per group so the
+# noisy groups can use a lower rate without duplicating the whole array.
+COMMON_BASE=(
         ${EX_PROTO_ARGS[@]+"${EX_PROTO_ARGS[@]}"} ${EX_TAGS_ARGS[@]+"${EX_TAGS_ARGS[@]}"}
         -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Safari/537.36"
-        -rate-limit "$RATE" -bulk-size "$NUC_CONC" -c "$NUC_CONC"
         -timeout 5 -retries 1 -mhe 30 -duc -silent -jsonl -omit-raw
         -no-color)
+COMMON=("${COMMON_BASE[@]}" -rate-limit "$RATE" -bulk-size "$NUC_CONC" -c "$NUC_CONC")
+# Noisy groups (default-login / fuzz / OAST-interactsh templates) are planned by
+# plan_targets.py with a "noisy-" key prefix. They stay ON by default, but run at a
+# lower rate/concurrency so credential attempts and callbacks are less likely to get
+# the source IP blocked. Override with --noisy-rate-limit / NOISY_RATE.
+COMMON_NOISY=("${COMMON_BASE[@]}" -rate-limit "$NOISY_RATE" -bulk-size 1 -c 1)
 
 # headless templates (DOM XSS and friends) need a browser: nuclei skips them silently
 # unless -headless is passed, and downloads a headless Chrome the first time it is used.
@@ -110,9 +125,14 @@ run_group() {  # $1=templates.txt $2=targets.txt $3=out.jsonl
         log "dry-run: $(wc -l < "$tpl" | tr -d ' ') template(s) x $(wc -l < "$tgt" | tr -d ' ') target(s) -> $out"
         return 0
     fi
+    # Noisy groups (noisy- prefix) run with the lower noisy rate/concurrency.
+    local _common=("${COMMON[@]}")
+    case "$(basename "$tpl")" in
+        noisy-*) _common=("${COMMON_NOISY[@]}") ;;
+    esac
     # A failed group must be visible: with `|| true` a bad template list or a nuclei
     # crash looked exactly like "no findings".
-    if nuclei -l "$tgt" -t "$tpl" "${COMMON[@]}" -o "$out" 2>>"$NUC/nuclei.log"; then
+    if nuclei -l "$tgt" -t "$tpl" "${_common[@]}" -o "$out" 2>>"$NUC/nuclei.log"; then
         [[ -f "$out" ]] || printf '' > "$out"
     else
         printf '' > "$out"
@@ -133,7 +153,8 @@ if [[ -d "$PLAN" ]]; then
         key="$(basename "$tpl" .templates.txt)"
         tgt="$PLAN/$key.targets.txt"
         [[ -f "$tgt" ]] || continue
-        log "group $key: $(wc -l < "$tpl" | tr -d ' ') template(s) -> $(wc -l < "$tgt" | tr -d ' ') target(s) [$(head -1 "$PLAN/$key.hosts.txt" 2>/dev/null || echo ?) ...]"
+        case "$key" in noisy-*) _rl="$NOISY_RATE" ;; *) _rl="$RATE" ;; esac
+        log "group $key: $(wc -l < "$tpl" | tr -d ' ') template(s) -> $(wc -l < "$tgt" | tr -d ' ') target(s) @ ${_rl}/s [$(head -1 "$PLAN/$key.hosts.txt" 2>/dev/null || echo ?) ...]"
         run_group "$tpl" "$tgt" "$RAW/$key.jsonl"
     done
     shopt -u nullglob

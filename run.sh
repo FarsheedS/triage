@@ -22,6 +22,8 @@
 #   --no-probe           skip the sensitive-path probe (.env, .git, swagger, actuator...)
 #   --top N              ranked rows to show in REPORT.md (default 10)
 #   --rate-limit N       target request rate for ALL network stages (default 60)
+#   --noisy-rate-limit N rate for noisy nuclei groups only — default-login / fuzz /
+#                        OAST templates (default 5; never above --rate-limit)
 #
 # Pipeline (pure scripts, no LLM):
 #   1 skim.py          mine the recon data on disk                 (always, no network)
@@ -53,7 +55,7 @@ CONFIG_EXPLICIT=0
 source "$LIB/pr_cache.sh"
 PR_TEMPLATES_CACHE_HOURS="${PR_TEMPLATES_CACHE_HOURS:-24}"
 
-OUT="" NO_SCANS=0 NO_SECRETS=0 PR_TEMPLATES=1 DEEP=0 HEADLESS=0 BRUTE=0 CHECKS=0 NO_PROBE=0 PROBE_LIMIT=400 TOP=10 RATE=60 SCOPE_ROOTS_ARG=""
+OUT="" NO_SCANS=0 NO_SECRETS=0 PR_TEMPLATES=1 DEEP=0 HEADLESS=0 BRUTE=0 CHECKS=0 NO_PROBE=0 PROBE_LIMIT=400 TOP=10 RATE=60 SCOPE_ROOTS_ARG="" NOISY_RATE=5
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --out) OUT="${2:?}"; shift ;;
@@ -71,6 +73,7 @@ while [[ $# -gt 0 ]]; do
         --probe-limit) PROBE_LIMIT="${2:?}"; shift ;;
         --top) TOP="${2:?}"; shift ;;
         --rate-limit) RATE="${2:?}"; shift ;;
+        --noisy-rate-limit) NOISY_RATE="${2:?}"; shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -78,6 +81,9 @@ done
 
 if ! [[ "$RATE" =~ ^[1-9][0-9]*$ ]]; then
     echo "error: --rate-limit must be a positive integer, got: $RATE" >&2; exit 2
+fi
+if ! [[ "$NOISY_RATE" =~ ^[1-9][0-9]*$ ]]; then
+    echo "error: --noisy-rate-limit must be a positive integer, got: $NOISY_RATE" >&2; exit 2
 fi
 if [[ "$NO_SCANS" == 0 && "$NO_PROBE" == 0 ]]; then
     if ! [[ "$PROBE_LIMIT" =~ ^[0-9]+$ ]]; then
@@ -225,6 +231,7 @@ else
     run_stage "targeted nuclei (run_nuclei.sh)" "$LIB/run_nuclei.sh" "$OUT" \
         ${DEEP_ARG[@]+"${DEEP_ARG[@]}"} ${HEADLESS_ARG[@]+"${HEADLESS_ARG[@]}"} --recon "$RECON" \
         --rate-limit "$RATE" --scope-roots "$SCOPE_ROOTS" \
+        --noisy-rate-limit "$NOISY_RATE" \
         --exclude-tags "$EX_TAGS" --exclude-protocols "$EX_PROTO"
 
     step "5/9 normalise findings"
@@ -233,7 +240,7 @@ else
     if [[ "$NO_PROBE" == 0 ]]; then
         step "5c/9 sensitive-path probe (one GET per well-known path per live host)"
         run_stage "sensitive-path probe (sensitive_probe.sh)" "$LIB/sensitive_probe.sh" \
-            "$RECON" "$OUT" --rate-limit "$RATE" --limit "$PROBE_LIMIT"
+            "$RECON" "$OUT" --rate-limit "$RATE" --limit "$PROBE_LIMIT" --scope-roots "$SCOPE_ROOTS"
     else
         note "Sensitive-path probe was not run (--no-probe)."
     fi

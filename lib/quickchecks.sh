@@ -170,8 +170,11 @@ while IFS= read -r url; do
         case "$adv" in
             http://*|https://*)
                 ah=$(url_host "$adv")
-                if [[ "$ah" != "$host" ]]; then log "heads-up: sitemap points to another host: $adv (still fetched)"; fi
-                sm_urls+=("$adv") ;;
+                if [[ "$ah" != "$host" ]]; then
+                    log "heads-up: sitemap points to another host: $adv — skipped (not in scope)"
+                else
+                    sm_urls+=("$adv")
+                fi ;;
             *) log "skip non-http sitemap: $adv" ;;
         esac
     fi

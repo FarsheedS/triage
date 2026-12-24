@@ -157,8 +157,16 @@ def main():
             for r in _csv.DictReader(fh):
                 if r.get("label") == "graphql":
                     gql.append(r["url"].split("?")[0])
-    gql = sorted(set(gql))
-    (brute / "graphql_endpoints.txt").write_text("".join(u + "\n" for u in gql))
+    # Scope-filter like the other lists: only URLs on authorized roots go in the file
+    # that commands.sh runs; the rest are kept in the out-of-scope sibling.
+    gql_in: list[str] = []
+    gql_out: list[str] = []
+    for u in sorted(set(gql)):
+        h = (u.split("://", 1)[-1].split("/", 1)[0].split(":")[0]).lower()
+        (gql_in if C.in_scope(h, scope, roots) else gql_out).append(u)
+    (brute / "graphql_endpoints.txt").write_text("".join(u + "\n" for u in gql_in))
+    if gql_out:
+        (brute / "graphql_endpoints_out-of-scope.txt").write_text("".join(u + "\n" for u in gql_out))
 
     # ── ready-to-run commands (raw template; only integer rate is substituted) ──
     cmd_text = COMMANDS.replace("__RATE__", str(rate)).replace("__RATE_MS__", str(rate_ms))

@@ -646,8 +646,11 @@ PY
 grep -q '^exclude_tags: \[\]' "$E2/open.yaml" && ok "fixture: config with empty exclusion list" || no "fixture not built"
 mkdir -p "$E2/log3"; : > "$E2/log3/.nuclei-args.txt"
 PATH="$E2/bin:$PATH" FAKE_NUCLEI_LOG="$E2/log3" bash "$HERE/run.sh" "$E2/recon" --config "$E2/open.yaml" --no-pr-templates --out "$E2/out-open" >/dev/null 2>&1
-! grep -qx -- '-etags' "$E2/log3/.nuclei-args.txt" && ok "an empty exclusion list in the config reaches the executor as empty" \
-  || no "executor applied its own default instead of the config"
+# The executor must have actually run nuclei (args recorded) with no -etags flag —
+# an executor that aborts on the empty list would also leave the args file empty.
+[[ -s "$E2/log3/.nuclei-args.txt" ]] && ! grep -qx -- '-etags' "$E2/log3/.nuclei-args.txt" \
+  && ok "an empty exclusion list in the config reaches the executor as empty" \
+  || no "executor aborted or applied its own default on an empty exclusion list"
 # A missing tool is a failed stage, not a clean skip.
 mkdir -p "$E2/pr/checks" "$E2/pr/recon/final"
 # A PATH with the shell tools the probe needs but no curl.

@@ -52,7 +52,7 @@ CATEGORY_WEIGHTS = {
     "sourcemap-exposed": 12,
     "waf-blocked-interesting": 16,
     "versioned-tech": 15,
-    "nuclei": 20,
+    "nuclei": 80,           # scanner finding: high-signal, must outrank generic hostnames
     "cloud-asset": 12,
     "error-page-exposed": 10,
     "backend-5xx": 2,

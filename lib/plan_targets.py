@@ -446,12 +446,26 @@ def main():
         for r in plan_rows:
             f.write("\t".join(r) + "\n")
 
+    # Noisy templates (default-login / fuzz credential attempts; OAST/interactsh
+    # callbacks) stay ON by default, but are split into their own run groups so
+    # run_nuclei.sh can throttle them with a lower rate-limit without slowing the
+    # rest of the scan. They are never dropped here.
+    noisy_paths = {r[0] for r in con.execute(
+        "SELECT path FROM templates WHERE strength = 'oob'")}
+    noisy_paths |= {r[0] for r in con.execute(
+        "SELECT DISTINCT path FROM tags WHERE tag IN ('default-login','fuzz')")}
+
     # group hosts by identical template list -> one nuclei process per group
     groups: dict[str, dict] = {}
     for host, chosen in by_host.items():
-        key = hashlib.sha1("\n".join(sorted(chosen)).encode()).hexdigest()[:12]
-        g = groups.setdefault(key, {"hosts": [], "templates": sorted(chosen)})
-        g["hosts"].append(host_url.get(host, f"https://{host}"))
+        noisy = {p: v for p, v in chosen.items() if p in noisy_paths}
+        normal = {p: v for p, v in chosen.items() if p not in noisy_paths}
+        for part, prefix in ((normal, ""), (noisy, "noisy-")):
+            if not part:
+                continue
+            key = prefix + hashlib.sha1("\n".join(sorted(part)).encode()).hexdigest()[:12]
+            g = groups.setdefault(key, {"hosts": [], "templates": sorted(part)})
+            g["hosts"].append(host_url.get(host, f"https://{host}"))
     for key, g in groups.items():
         (plan_dir / f"{key}.templates.txt").write_text("\n".join(g["templates"]) + "\n")
         (plan_dir / f"{key}.targets.txt").write_text("\n".join(sorted(set(g["hosts"]))) + "\n")

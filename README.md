@@ -21,6 +21,11 @@ This is a recon/low-hanging-fruit tool: **open and wide**, not security-hardened
   every network stage: Nuclei, quick checks, JS downloads and `--brute` commands.
   Above 5 rps is a heads-up warning, not a block; pass `--rate-limit 5` for programs
   with a 5 req/s cap.
+- **Noisy nuclei groups are throttled separately (ON by default):** templates tagged
+  `default-login` / `fuzz` (credential attempts) and OAST/interactsh templates are split
+  into their own `noisy-*` run groups and run at `--noisy-rate-limit` (default **5**,
+  concurrency 1) so they are less likely to get the source IP blocked. They stay in the
+  plan; override the rate with `--noisy-rate-limit N` (clamped to `--rate-limit`).
 - **Scope is heads-up only:** `--scope-roots mcdonalds.com,mcd.com` (or `scope_roots`
   in `--config`) is used only to *warn* about hosts outside the roots — out-of-scope
   hosts / URLs / JS assets are still mined and reported (the operator decides whether to go
@@ -80,9 +85,9 @@ never overwrite each other, so you can diff two runs' `signals*.tsv` to see what
 | 2b | `lib/quickchecks.sh` | yes | Opt-in (`--checks`). **CORS** reflection, **robots.txt** paths, **sitemap.xml** inventory. Follows an advertised sitemap (heads-up if off-host) and records every `<loc>`; child sitemaps are followed only on the same host. Rate-limited. Runs before planning so its URLs can feed path mining. |
 | 2c | `lib/merge_extra_paths.py` | no | Mines the robots.txt / sitemap.xml URLs collected in 2b with the same path patterns as skim, merges new rows into `paths.csv` and emits `signals.checks.paths.tsv`. Runs before `plan_targets.py` so discovered endpoints can select path-specific templates. |
 | 3 | `lib/plan_targets.py` | no | Picks templates per live host from fingerprint + hostname + discovered endpoints (including the merged robots/sitemap paths). Emits an explicit `-t` list per run group, audited in `target_plan.tsv`. |
-| 4 | `lib/run_nuclei.sh` | yes | One nuclei process per run group, with that group's own template list; rate `--rate-limit`, all protocols/OAST/tags allowed. |
+| 4 | `lib/run_nuclei.sh` | yes | One nuclei process per run group, with that group's own template list; rate `--rate-limit` (noisy `noisy-*` groups use `--noisy-rate-limit`), all protocols/OAST/tags allowed. |
 | 5 | `lib/parse_nuclei.py` | no | Dedupes on `template-id\|matched-at` → `nuclei/findings.tsv` + `signals.nuclei.tsv`. |
-| 5c | `lib/sensitive_probe.sh` | yes | One plain GET per well-known sensitive path (`.env`, `.git/HEAD`, backups, swagger, actuator, phpinfo, …) on every live host **including CDN-fronted ones**, interesting names first, capped by `--probe-limit`. A hit requires a content signature, so soft-404 pages are not reported. Redirects are not followed. |
+| 5c | `lib/sensitive_probe.sh` | yes | One plain GET per well-known sensitive path (`.env`, `.git/HEAD`, backups, swagger, actuator, phpinfo, …) on every live host **including CDN-fronted ones**, interesting names first, capped by `--probe-limit`. A hit requires a content signature, so soft-404 pages are not reported. Redirects are not followed. Hosts outside `--scope-roots` are reported as a heads-up (not dropped). |
 | 6 | `lib/js_secrets.sh` + `lib/merge_secrets.py` + `lib/js_extract.py` | yes | Downloads crawled JS (sequential, rate-limited, size-capped; out-of-scope assets are a heads-up only), fetches the source maps the bundles declare (`sourceMappingURL`) and `<script>.map` for application scripts into `secrets/sourcemaps/` (0600), writes each map's original source text out one entry per line
 into `secrets/sourcemaps_src/` (the scanners miss secrets inside a single-line map), extracts API routes from bundles and maps (`js_endpoints.tsv`), runs trufflehog (no verification) + gitleaks over bundles and maps, classifies hits → `secrets/js_values.tsv`. |
 | 7 | `lib/brute_prep.py` | no | Prepares **surgical** active checks — **injectable-param URLs** (query preserved, for nuclei -dast / dalfox / sqlmap), **unauth/IDOR probes** (data endpoints → one GET), **GraphQL endpoints** — and a ready-to-run, rate-limited `commands.sh`. No blind dir-brute or DNS spray by design. |
