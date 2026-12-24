@@ -430,6 +430,26 @@ awk '/^QC_ORDERED=/{f=1;next} /^HOSTS_FILE="\$QC_ORDERED"/{f=0} f' "$HERE/lib/qu
 order=$(cut -d/ -f3 "$QO/.qc_ordered.txt" | tr '\n' ' ')
 [[ "$order" == "admin.example.com phpmyadmin.example.com qa2.example.com device.example.com www.example.com " ]] \
   && ok "ordering: tooling names, then non-prod, then the rest; device is not dev" || no "quick-check ordering wrong: $order"
+# An off-host sitemap advertised in robots.txt is skipped with a heads-up (never fetched).
+QS="$TMP/qscope"; mkdir -p "$QS/bin" "$QS/recon/final" "$QS/hunt"
+printf 'https://app.example.com/\n' > "$QS/recon/final/final_live_web_servers.txt"
+cat > "$QS/bin/curl" <<'FAKEQS'
+#!/usr/bin/env bash
+url="${@: -1}"
+case "$url" in
+  *robots.txt) printf 'User-agent: *\nDisallow: /admin\nSitemap: https://other.example.org/sitemap.xml\n' ;;
+  *other.example.org*) printf '<urlset><url><loc>https://other.example.org/leak</loc></url></urlset>\n' ;;
+  *sitemap.xml) printf '<urlset><url><loc>https://app.example.com/home</loc></url></urlset>\n' ;;
+  *) printf '' ;;
+esac
+FAKEQS
+chmod +x "$QS/bin/curl"
+qs_out=$(TRIAGE_SCOPE_ROOTS=app.example.com PATH="$QS/bin:$PATH" bash "$HERE/lib/quickchecks.sh" "$QS/recon" "$QS/hunt" --limit 1 --rate-limit 5000 2>&1)
+[[ "$qs_out" == *"sitemap points to a different host: https://other.example.org/sitemap.xml — skipped"* ]] \
+  && ! grep -q 'other.example.org/leak' "$QS/hunt/checks/sitemap_urls.txt" \
+  && grep -q 'app.example.com/home' "$QS/hunt/checks/sitemap_urls.txt" \
+  && ok "quick checks skip an off-host robots sitemap with a heads-up and still read the own sitemap" \
+  || no "off-host sitemap handling wrong: $qs_out"
 
 echo "── PR template cache: fresh cache reused, old expires, failed fetch keeps old cache ──"
 source "$HERE/lib/pr_cache.sh"
@@ -677,11 +697,19 @@ PATH="$NQ/bin:$PATH" FAKE_NUCLEI_LOG="$NQ/log2" bash "$HERE/lib/run_nuclei.sh" "
 grep -q 'clamping to 5' <<< "$nq_out" && grep 'noisy-bbb.templates.txt' "$NQ/log3" | grep -q -- '-rate-limit 5 ' \
   && ok "noisy rate above --rate-limit is clamped to --rate-limit" || no "noisy rate not clamped: $nq_out"
 : > "$NQ/log4"
-PATH="$NQ/bin:$PATH" FAKE_NUCLEI_LOG="$NQ/log4" bash "$HERE/lib/run_nuclei.sh" "$NQ/h" --deep --recon "$NQ/recon" --rate-limit 60 --noisy-rate-limit 3 >/dev/null 2>&1
+nq_deep_out=$(PATH="$NQ/bin:$PATH" FAKE_NUCLEI_LOG="$NQ/log4" bash "$HERE/lib/run_nuclei.sh" "$NQ/h" --deep --recon "$NQ/recon" --rate-limit 60 --noisy-rate-limit 3 2>&1)
 grep -q -- '-tags default-login' "$NQ/log4" && grep -- '-tags default-login' "$NQ/log4" | grep -q -- '-rate-limit 3 -bulk-size 1 -c 1' \
   && grep -q -- '-tags exposure,misconfig,panel,takeover' "$NQ/log4" \
   && ok "--deep: default-login uses the noisy throttle and the generic sweep uses the panel tag" \
   || no "--deep sweep misconfigured: $(tr '\n' '|' < "$NQ/log4")"
+# Broad deep sweeps must not run default-login/fuzz templates at the global rate.
+nq_dgen=$(grep -- '-tags exposure,misconfig,panel,takeover' "$NQ/log4"); nq_dcve=$(grep -- '-tags cve' "$NQ/log4")
+[[ "$nq_dgen" == *"-etags default-login"* && "$nq_dgen" == *"-etags fuzz"* && "$nq_dgen" != *"-itags fuzz"* ]] \
+  && [[ "$nq_dcve" == *"-etags default-login"* && "$nq_dcve" == *"-etags fuzz"* && "$nq_dcve" != *"-itags fuzz"* ]] \
+  && ok "--deep broad sweeps exclude default-login/fuzz (no -itags fuzz re-include)" \
+  || no "deep broad sweeps still include noisy tags: gen=[$nq_dgen] cve=[$nq_dcve]"
+[[ "$nq_deep_out" == *"OOB/interactsh CVE templates included at the global rate"* ]] \
+  && ok "--deep discloses that OOB templates run at the global rate" || no "deep OOB heads-up missing: $nq_deep_out"
 # Stale outputs of every kind are removed on a zero-network re-run; the index stays.
 md5_before=$(md5f "$E2/out/nuclei/template_index.db")
 mkdir -p "$E2/out/pr-templates" "$E2/out/brute/out" "$E2/out/checks"; printf 'x\n' > "$E2/out/nuclei/findings.tsv"

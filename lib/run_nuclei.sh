@@ -90,7 +90,7 @@ EX_PROTO_ARGS=(); [[ -n "$EX_PROTO" ]] && EX_PROTO_ARGS=(-ept "$EX_PROTO")
 EX_TAGS_ARGS=(); [[ -n "$EX_TAGS" ]] && EX_TAGS_ARGS=(-etags "$EX_TAGS")
 # Shared flags for every group; the rate/concurrency pair is added per group so the
 # noisy groups can use a lower rate without duplicating the whole array.
-COMMON_BASE=(
+BASE_CORE=(
         ${EX_PROTO_ARGS[@]+"${EX_PROTO_ARGS[@]}"} ${EX_TAGS_ARGS[@]+"${EX_TAGS_ARGS[@]}"}
         -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Safari/537.36"
         -timeout 5 -retries 1 -mhe 30 -duc -silent -jsonl -omit-raw
@@ -98,10 +98,12 @@ COMMON_BASE=(
 # nuclei's built-in ignore list drops the `fuzz` tag by default; the planner
 # deliberately selects fuzz templates (wordpress/backup/config), so include it —
 # unless the operator explicitly excluded `fuzz` in the config/--exclude-tags.
+FUZZ_ITAG=()
 case ",${EX_TAGS}," in
     *,fuzz,*) : ;;
-    *) COMMON_BASE+=(-itags fuzz) ;;
+    *) FUZZ_ITAG=(-itags fuzz) ;;
 esac
+COMMON_BASE=("${BASE_CORE[@]}" ${FUZZ_ITAG[@]+"${FUZZ_ITAG[@]}"})
 COMMON=("${COMMON_BASE[@]}" -rate-limit "$RATE" -bulk-size "$NUC_CONC" -c "$NUC_CONC")
 # Noisy groups (default-login / fuzz / OAST-interactsh templates) are planned by
 # plan_targets.py with a "noisy-" key prefix. They stay ON by default, but run at a
@@ -128,6 +130,18 @@ else
 fi
 COMMON_NOISY=("${COMMON_BASE[@]}" -rate-limit "$NOISY_RATE" -bulk-size 1 -c 1)
 [[ "$HEADLESS" == 1 ]] && COMMON_NOISY+=(-headless)
+# Deep broad sweeps run at --rate-limit. default-login has its own noisy-throttled pass
+# and fuzz templates are noisy, so both are excluded from the generic/CVE sweeps (and
+# -itags fuzz is NOT added there, since it would re-include fuzz despite -etags).
+# OOB/interactsh templates carry no common tag to exclude them; they still run at
+# --rate-limit in the deep CVE sweep (documented: --noisy-rate-limit covers noisy-*
+# groups and the deep default-login pass only).
+DEEP_EX_ARGS=()
+case ",${EX_TAGS}," in *,default-login,*) : ;; *) DEEP_EX_ARGS+=(-etags default-login) ;; esac
+case ",${EX_TAGS}," in *,fuzz,*) : ;; *) DEEP_EX_ARGS+=(-etags fuzz) ;; esac
+COMMON_DEEP=("${BASE_CORE[@]}" ${DEEP_EX_ARGS[@]+"${DEEP_EX_ARGS[@]}"}
+             -rate-limit "$RATE" -bulk-size "$NUC_CONC" -c "$NUC_CONC")
+[[ "$HEADLESS" == 1 ]] && COMMON_DEEP+=(-headless)
 
 run_group() {  # $1=templates.txt $2=targets.txt $3=out.jsonl
     local tpl="$1" tgt="$2" out="$3"
@@ -195,18 +209,19 @@ if [[ "$DEEP" == 1 ]]; then
             [[ "$n_out" -gt 0 ]] && log "heads-up: ${n_out} live host(s) outside [${SCOPE_ROOTS}] — still included in deep sweep"
         fi
         log "DEEP: generic sweep over $(wc -l < "$LIVE" | tr -d ' ') live host(s) — this is the slow one"
+        [[ "$HEADLESS" == 0 ]] && log "NOTE: deep broad sweeps run at ${RATE}/s (OOB/interactsh CVE templates included at the global rate; default-login runs at ${NOISY_RATE}/s; fuzz excluded from the broad sweeps)"
         if [[ "$DRY_RUN" == 1 ]]; then
             log "dry-run: deep sweep skipped"
         else
             nuclei -l "$LIVE" -tags exposure,misconfig,panel,takeover \
-                "${COMMON[@]}" -o "$RAW/deep_generic.jsonl" 2>>"$NUC/nuclei.log" \
+                "${COMMON_DEEP[@]}" -o "$RAW/deep_generic.jsonl" 2>>"$NUC/nuclei.log" \
                 || { n_failed=$((n_failed+1)); log "WARNING: deep generic sweep exited non-zero"; }
             # default-login templates are noisy: deep sweep keeps them on the noisy
             # rate/concurrency instead of the global rate (same throttle as the fast path).
             nuclei -l "$LIVE" -tags default-login \
                 "${COMMON_NOISY[@]}" -o "$RAW/deep_default_login.jsonl" 2>>"$NUC/nuclei.log" \
                 || { n_failed=$((n_failed+1)); log "WARNING: deep default-login sweep exited non-zero"; }
-            nuclei -l "$LIVE" -tags cve "${COMMON[@]}" \
+            nuclei -l "$LIVE" -tags cve "${COMMON_DEEP[@]}" \
                 -o "$RAW/deep_cve.jsonl" 2>>"$NUC/nuclei.log" \
                 || { n_failed=$((n_failed+1)); log "WARNING: deep CVE sweep exited non-zero"; }
         fi
