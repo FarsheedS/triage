@@ -94,7 +94,10 @@ COMMON_BASE=(
         ${EX_PROTO_ARGS[@]+"${EX_PROTO_ARGS[@]}"} ${EX_TAGS_ARGS[@]+"${EX_TAGS_ARGS[@]}"}
         -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Safari/537.36"
         -timeout 5 -retries 1 -mhe 30 -duc -silent -jsonl -omit-raw
-        -no-color)
+        -no-color
+        # nuclei's built-in ignore list drops the `fuzz` tag by default; the planner
+        # deliberately selects fuzz templates (wordpress/backup/config) — include them.
+        -itags fuzz)
 COMMON=("${COMMON_BASE[@]}" -rate-limit "$RATE" -bulk-size "$NUC_CONC" -c "$NUC_CONC")
 # Noisy groups (default-login / fuzz / OAST-interactsh templates) are planned by
 # plan_targets.py with a "noisy-" key prefix. They stay ON by default, but run at a
@@ -188,7 +191,7 @@ if [[ "$DEEP" == 1 ]]; then
         if [[ "$DRY_RUN" == 1 ]]; then
             log "dry-run: deep sweep skipped"
         else
-            nuclei -l "$LIVE" -tags exposure,misconfig,default-login,exposed-panel,takeover \
+            nuclei -l "$LIVE" -tags exposure,misconfig,default-login,panel,takeover \
                 "${COMMON[@]}" -o "$RAW/deep_generic.jsonl" 2>>"$NUC/nuclei.log" \
                 || { n_failed=$((n_failed+1)); log "WARNING: deep generic sweep exited non-zero"; }
             nuclei -l "$LIVE" -tags cve "${COMMON[@]}" \

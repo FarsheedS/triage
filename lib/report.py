@@ -209,9 +209,9 @@ def main():
         with plan_tsv.open(newline="") as f:
             plan_rows = list(csv.DictReader(f, delimiter="\t"))
         n_hosts = {h for r in plan_rows for h in r["hosts"].split(",")}
-        n_req = sum(len(r["hosts"].split(",")) for r in plan_rows)
+        n_pairs = sum(len(r["hosts"].split(",")) for r in plan_rows)
         A(f"- **Targeted nuclei plan**: {len(plan_rows)} template(s) over {len(n_hosts)} host(s), "
-          f"about {n_req} request(s) in total — `nuclei/plan/summary.md`, audit trail in "
+          f"about {n_pairs} template-host pair(s) — `nuclei/plan/summary.md`, audit trail in "
           f"`nuclei/target_plan.tsv`")
     cname = hunt / "cname_records.tsv"
     if cname.is_file():
