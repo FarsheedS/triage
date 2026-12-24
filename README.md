@@ -50,7 +50,9 @@ This is a recon/low-hanging-fruit tool: **open and wide**, not security-hardened
 - Open-PR template fetch is cached per day in `<out>/pr-templates` (`PR_TEMPLATES_CACHE_HOURS`,
   default 24); `--no-pr-templates` disables it. `--deep`, `--brute`, `--checks` are opt-in
   (`--brute` with
-  `--no-scans` is allowed — just a heads-up).
+  `--no-scans` is allowed — just a heads-up). `--deep` also routes its `default-login` sweep
+  through `--noisy-rate-limit` (concurrency 1) and uses the current `panel` tag for the
+  generic sweep.
 - Secret scanning is local pattern matching only (`trufflehog --no-verification`).
 
 ## Usage
