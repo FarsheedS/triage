@@ -1,0 +1,18 @@
+# gitleaks config tuned for scanning minified/bundled JS (not a git repo).
+# Extends the default ruleset; only adds allowlist entries that are specific,
+# well-known noise sources in webpack/vite/rollup bundles — not a blanket
+# severity downgrade.
+title = "gitleaks-js"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "known-noise patterns in built JS bundles"
+regexes = [
+  '''sourceMappingURL=data:application/json;base64,[A-Za-z0-9+/=]+''', # inline sourcemaps: huge base64 blobs, not secrets
+  '''"[a-f0-9]{20,}"\s*:\s*"(?:chunk|module)''',                        # webpack chunk/module hash maps
+]
+paths = [
+  '''\.min\.js\.map$''',
+]

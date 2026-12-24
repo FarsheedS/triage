@@ -1,0 +1,361 @@
+# tech_map.yaml — curated knobs for STAGE 3 template selection.
+#
+# The index (nuclei_index.py) covers ALL ~14k templates. This file decides which of
+# them are worth firing at a given host, and — more importantly — what NOT to fire.
+# Everything here is a judgement call, so it lives in one reviewable place.
+
+# ── Profile building ─────────────────────────────────────────────────────────
+# Tokens from httpx tech[]/cpe[] that must NEVER be used to select a template.
+# These are infrastructure markers or front-end libraries with no CVE surface of
+# their own; matching on them only produces noise (and, for `element`, outright
+# false positives — see deny_templates).
+ignore_profile_tokens:
+  - arvancloud
+  - hsts
+  - google tag manager
+  - google-tag-manager
+  - google
+  - tag
+  - manager
+  - amazon web services
+  - aws
+  - google cloud
+  - google cloud cdn
+  - webpack
+  - bootstrap
+  - jquery
+  - jquery migrate
+  - moment.js
+  - slick
+  - imagesloaded
+  - twitter emoji (twemoji)
+  - twemoji
+  - underscore.js
+  - magnific popup
+  - fitvids.js
+  - progressbar.js
+  - element            # Element-UI library, NOT Matrix/Element chat
+  - website_builder    # Elementor's CPE product name (tech[] already says "elementor")
+  - webp
+  - webp_server_go      # CPE false positive: any page serving .webp images
+  - jquery-bbq
+  - jquery-bbq_project  # CPE false positive: vendored jQuery plugin, not a target service
+  - mysql              # present on nearly every PHP page; not a template selector
+  - apache
+  - nginx
+  - iis
+  - php                # too broad to select on; the product tags below carry the signal
+  # Platforms and libraries that nearly every host runs. Selecting on them sprays one
+  # product family's CVEs at hosts that merely run the web server: `apache` fired 7,007
+  # and `microsoft` 3,351 template-host requests on a real estate. A host that really
+  # runs Tomcat / Exchange / SharePoint is matched by those product tokens.
+  - apache http server
+  - apache-http-server
+  - microsoft
+  - asp.net
+  - java
+  - http
+  - server
+  - http server
+  - windows server
+  - akamai
+  - akamainetstorage
+  - cloudflare
+  - google cloud
+  - google cloud storage
+  - uploadserver
+  - http/3
+  - hsts
+  - amazon
+  - microsoft-iis
+  - microsoft asp.net
+  - node.js
+  - windows
+  - azure
+  - cloud
+
+# ── Matching ─────────────────────────────────────────────────────────────────
+# A template is selected when its `info.tags` intersect a host's profile tokens
+# AND the matched tag is a genuine product identity. This allowlist is what stops
+# a token like "react" from dragging in every template that happens to carry the
+# tag — it only fires on tags that name a real, CVE-bearing product.
+strong_tags:
+  - wordpress
+  - wp-plugin
+  - woocommerce
+  - elementor
+  - learndash
+  - buddypress
+  - buddypress-theme
+  - yoast
+  - gitlab
+  - bigbluebutton
+  - matomo
+  - sentry
+  - grafana
+  - kibana
+  - elasticsearch
+  - prometheus
+  - jenkins
+  - tomcat               # (apache / nginx / iis removed: a web server is not a product)
+  - jira
+  - confluence
+  - rails
+  - ruby
+  - laravel
+  - django
+  - flask
+  - express
+  - nodejs
+  - nextjs
+  - nuxt
+  - vuejs
+  - angular
+  - lighttpd
+  - caddy
+  - phpmyadmin
+  - adminer
+  - joomla
+  - drupal
+  - magento
+  - prestashop
+  - opencart
+  - moodle
+  - ghost
+  - ckeditor
+  - tinymce
+  - docker
+  - kubernetes
+  - consul
+  - vault
+  - rabbitmq
+  - redis
+  - mongodb
+  - postgres
+  - mysql
+  - mssql
+  - mcp
+  - langflow
+  - ollama
+  - ollama-api
+  - open-webui
+  - matrix
+  - synapse
+  - minio
+  - sonarqube
+  - nexus
+  - artifactory
+  - harbor
+  - gitea
+  - gogs
+  - drone
+  - grafana-loki
+  - sentry
+
+# Generic checks — fired only at self-hosted-looking hosts, never at CDN-fronted
+# marketing pages. These are broad by design and cheap per request.
+generic_tags:
+  - panel            # the real tag on http/exposed-panels/ (1,650+ templates)
+  - exposure         # http/exposures/ (the plural variants occur on ~5 templates)
+  - misconfig        # http/misconfiguration/
+  - default-login    # http/default-logins/
+  - takeover         # the real tag (84 templates); "takeovers" occurs on none
+deny_templates:
+  - "log4j"                       # log4shell + its variants: OAST-only, fired at every Java host
+  - "log4shell"
+  - "CVE-2021-44228"            # Log4Shell by CVE id: the template path does not say log4j
+  - "CVE-2021-45046"
+  - "CVE-2021-45232"
+  - "matrix"                      # Element-UI false positive (see ignore_profile_tokens)
+  - "element-"
+  - "/dast/"                      # DAST/fuzzing templates only execute under `-dast`;
+                                  # in a normal run they silently do nothing. They are
+                                  # prepared separately in brute/commands.sh
+  - "/cloud/"                     # cloud-protocol templates need cloud creds, not HTTP
+  - "/workflows/"                 # workflows are driven by -w, not -t
+
+# Hostname substrings that qualify a CDN-fronted host for the FULL generic set. The curated
+# core always runs at CDN-fronted hosts; these hints add the remaining generic
+# checks where the name says a real admin/tooling origin is behind the edge.
+generic_hostname_hints:
+  - argocd
+  - k8s.
+  - kubernetes
+  - vpn.
+  - sslvpn
+  - phpmyadmin
+  - adminer
+  - argocd-prod
+  - npm.
+  - composer.
+  - crates.
+  - rust.
+  - registry.
+  - docker.
+  - matomo.
+  - error-tracking.
+  - mcp.
+  - ticketing.
+  - cli-issues.
+  - cms.
+  - ide.
+  - git.
+  - gitlab.
+  - sentry.
+  - grafana.
+  - jenkins.
+
+# ── Budget ───────────────────────────────────────────────────────────────────
+# Two separate budgets. Precision matches (product/strong-tag/hostname) and the
+# generic sweep must not compete for the same cap — otherwise the thousands of
+# generic exposure templates crowd out the handful of product-specific ones.
+# 14k templates x 90 hosts is the spray we are trying to avoid; this bounds it.
+max_specific_per_host: 80      # product / strong-tag / hostname-matched templates
+max_generic_per_host: 75       # exposure/misconfig/default-login/panel/takeover checks (generic_core first)
+# The generic pool holds about 3,900 templates; the per-host cap keeps only a slice. The CORE
+# below is ranked ahead of everything else, so the slice is the highest-yield checks
+# (git/.env-style exposure, backups, swagger, debug pages, admin consoles) rather than
+# whichever rows the database happened to return first. The core also runs at
+# CDN-fronted hosts, which never get the full generic sweep.
+generic_core:
+  # git / source exposure
+  - /exposures/logs/git-exposure.yaml
+  - /exposures/logs/git-logs-exposure.yaml
+  - /exposures/configs/git-config.yaml
+  - /exposures/configs/git-credentials-disclosure.yaml
+  - /exposures/configs/exposed-gitmodules.yaml
+  # credentials and tokens in served files
+  - /exposures/configs/aws-config.yaml
+  - /exposures/configs/aws-credentials.yaml
+  - /exposures/files/composer-auth-json.yaml
+  - /exposures/files/npmrc-authtoken.yaml
+  - /exposures/files/credentials-json.yaml
+  - /exposures/files/database-credentials.yaml
+  - /exposures/files/phpunit.yaml
+  - /exposures/configs/docker-compose-config.yaml
+  - /exposures/configs/dockercfg-config.yaml
+  - /exposures/configs/javascript-env-config.yaml
+  - /exposures/configs/nextjs-vite-public-env.yaml
+  - /exposures/files/webpack-sourcemap-disclosure.yaml
+  # backups and dumps
+  - /exposures/backups/backup-directory-listing.yaml
+  - /exposures/backups/mysql-dump.yaml
+  - /exposures/backups/sql-server-dump.yaml
+  - /exposures/backups/zip-backup-files.yaml
+  - /exposures/backups/php-backup-files.yaml
+  - /exposures/backups/generic-php-files.yaml
+  - /exposures/files/core-dump.yaml
+  # debug and management endpoints
+  - /exposures/configs/phpinfo-files.yaml
+  - /exposures/configs/debug-vars.yaml
+  - /exposures/logs/go-pprof-debug.yaml
+  - /exposures/logs/npm-debug-log.yaml
+  - /exposures/logs/development-logs.yaml
+  - /exposures/logs/error-logs.yaml
+  - /exposures/logs/elmah-log-file.yaml
+  - /misconfiguration/springboot/springboot-env.yaml
+  - /misconfiguration/springboot/springboot-heapdump.yaml
+  - /misconfiguration/springboot/springboot-jolokia.yaml
+  - /misconfiguration/argo-workflows-unauth.yaml
+  - /misconfiguration/jboss-jmx-console-unauth.yaml
+  - /exposed-panels/jboss/jmx-console.yaml
+  - /exposed-panels/adminer-panel.yaml
+  - /misconfiguration/phpmyadmin/phpmyadmin-setup.yaml
+  - /exposures/apis/openapi.yaml
+  - /exposures/apis/swagger-api.yaml
+  - /exposed-panels/argocd-login.yaml
+  - /exposed-panels/kubernetes-dashboard.yaml
+  - /default-logins/apache/tomcat-default-login.yaml
+  - /miscellaneous/dir-listing.yaml
+min_severity: info            # recon tool: include all severities for max coverage
+# file/code templates do not touch the target at all: `file` reads files on the machine
+# running nuclei and `code` runs commands there, so their "findings" describe the
+# analyst's own computer. They are excluded for result correctness.
+exclude_protocols:
+  - file
+  - code
+# run.sh passes this list to run_nuclei.sh (-etags), so planner and executor always
+# agree; the planner never emits a group the executor would drop.
+# `dos` templates send load at the target (a disruptive test on a live service).
+# `creds-stuffing` POSTs username/password pairs at login forms and `token-spray`
+# fires tokens at APIs: both are credential attacks on production accounts.
+exclude_tags:
+  - dos
+  - creds-stuffing
+  - token-spray
+  # `osint` templates query third-party services (code hosts, social platforms, paste
+  # sites) about the target instead of testing the target: not target findings, and they
+  # send target names to those services.
+  - osint
+
+# ── Hostname-driven targeting ────────────────────────────────────────────────
+# Extra tags to fire when the hostname says what the box is, even if httpx learned
+# nothing (CDN-fronted hosts often fingerprint as nothing but the CDN).
+hostname_tags:
+  "git": [gitlab, git]
+  "gitlab": [gitlab]
+  "npm": [npm, verdaccio, nodejs]
+  "registry": [docker, harbor, registry]
+  "docker": [docker, harbor]
+  "composer": [composer, php]
+  "crates": [rust, cargo]
+  "rust": [rust, cargo]
+  "matomo": [matomo]
+  "sentry": [sentry]
+  "error-tracking": [sentry]
+  "mcp": [mcp, ollama, open-webui, langflow]
+  "grafana": [grafana]
+  "kibana": [kibana]
+  "prometheus": [prometheus]
+  "jenkins": [jenkins]
+  "jira": [jira]
+  "confluence": [confluence]
+  "meeting": [bigbluebutton, rails]
+  "meet": [bigbluebutton, rails]
+  "phpmyadmin": [phpmyadmin]
+  "adminer": [adminer]
+  "swagger": [swagger]
+  "graphql": [graphql]
+  "argocd": [argocd, kubernetes]
+  "k8s": [kubernetes]
+  "kubernetes": [kubernetes]
+  "vpn": [openvpn, fortinet, pulse, cisco]
+  "sonar": [sonarqube]
+  "nexus": [nexus]
+  "harbor": [harbor]
+  "keycloak": [keycloak]
+
+# ── Authorized scope ─────────────────────────────────────────────────────────
+# Authorized root domains. Empty = fall back to the root directories metho enumerated
+# under results/. Set this (or pass --scope-roots on the CLI) from the target's
+# CONTRACT.md. Scope is a HEADS-UP ONLY: the number of live hosts / URLs outside these
+# roots is reported everywhere, nothing is dropped — the operator decides.
+scope_roots: []
+
+# Hosts left out of the targeted nuclei plan (the only stage that reads this key).
+# Per-target entries belong in a target-specific config passed with --config.
+deny_hosts: []
+
+# ── Discovered-endpoint driven selection ─────────────────────────────────────
+# STAGE 1 mines crawled/historical URLs for high-signal paths (paths.csv). A host
+# that demonstrably exposes /graphql or /swagger deserves those checks even when
+# httpx learned nothing about it — this is how a CDN-fronted host with a 307
+# redirect still gets targeted.
+path_label_tags:
+  graphql: [graphql]
+  swagger: [swagger]
+  wp-admin: [wordpress, wp-plugin]
+  actuator: [spring, actuator]
+  server-status: [apache]
+  phpinfo: [phpinfo]
+  metrics: [prometheus]
+  jwt: [jwt]
+
+# ── Curated overrides ────────────────────────────────────────────────────────
+# Per-target escape hatch for things httpx cannot see behind a CDN or in
+# minified JS. Keep target-specific entries in a separate config file passed
+# with --config (copy this file and edit), never in the shared default.
+
+# ── Target-specific overrides (example; keep empty in the shared default) ────
+overrides:
+  # example.com: [wordpress, wp-plugin]

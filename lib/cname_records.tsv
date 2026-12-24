@@ -1,0 +1,3 @@
+host	cname_target	class	verdict
+app.example.com	app.example.com.herokudns.com	prone	alive
+lb.example.com	x.us-east-1.elb.amazonaws.com	infra	alive
