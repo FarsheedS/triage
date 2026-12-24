@@ -363,7 +363,7 @@ def main():
         print("[plan] heads-up: the generic set is empty — check generic_tags/exclude_* "
               "in the config against the nuclei template index")
 
-    plan_rows = []                      # (template_path, hosts_csv, severity, reason)
+    plan_rows = []                      # (template_path, hosts_csv, severity, strength, reason, noisy)
     by_host: dict[str, dict[str, tuple]] = {}
     n_specific = n_generic = 0
     down_hosts: list[str] = []
@@ -433,27 +433,26 @@ def main():
     for host, chosen in by_host.items():
         for path, (sev, reason, _) in chosen.items():
             tpl_hosts[path].append((host, reason))
+    # Noisy templates (default-login / fuzz credential attempts; OAST/interactsh
+    # callbacks) stay ON by default, but are split into their own noisy-* run groups
+    # so run_nuclei.sh can throttle them with a lower rate-limit. Never dropped.
+    noisy_paths = {r[0] for r in con.execute(
+        "SELECT path FROM templates WHERE strength = 'oob'")}
+    noisy_paths |= {r[0] for r in con.execute(
+        "SELECT DISTINCT path FROM tags WHERE tag IN ('default-login','fuzz')")}
     for path, entries in sorted(tpl_hosts.items()):
         hosts = sorted({h for h, _ in entries})
         reasons = sorted({r for _, r in entries})
         # severity comes from the templates table (entries carry no severity)
         row = con.execute("SELECT severity, strength FROM templates WHERE path=?", (path,)).fetchone()
         plan_rows.append((path, ",".join(hosts), (row[0] if row else "info"),
-                          (row[1] if row else ""), ";".join(reasons)))
+                          (row[1] if row else ""), ";".join(reasons),
+                          "yes" if path in noisy_paths else ""))
 
     with (nuc / "target_plan.tsv").open("w") as f:
-        f.write("template\thosts\tseverity\tstrength\treason\n")
+        f.write("template\thosts\tseverity\tstrength\treason\tnoisy\n")
         for r in plan_rows:
             f.write("\t".join(r) + "\n")
-
-    # Noisy templates (default-login / fuzz credential attempts; OAST/interactsh
-    # callbacks) stay ON by default, but are split into their own run groups so
-    # run_nuclei.sh can throttle them with a lower rate-limit without slowing the
-    # rest of the scan. They are never dropped here.
-    noisy_paths = {r[0] for r in con.execute(
-        "SELECT path FROM templates WHERE strength = 'oob'")}
-    noisy_paths |= {r[0] for r in con.execute(
-        "SELECT DISTINCT path FROM tags WHERE tag IN ('default-login','fuzz')")}
 
     # group hosts by identical template list -> one nuclei process per group
     groups: dict[str, dict] = {}

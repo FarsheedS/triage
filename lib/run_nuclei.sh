@@ -88,6 +88,8 @@ NUC_CONC=25
 # An empty list (passed by run.sh when the config leaves it empty) excludes nothing.
 EX_PROTO_ARGS=(); [[ -n "$EX_PROTO" ]] && EX_PROTO_ARGS=(-ept "$EX_PROTO")
 EX_TAGS_ARGS=(); [[ -n "$EX_TAGS" ]] && EX_TAGS_ARGS=(-etags "$EX_TAGS")
+# Lowercase, trimmed tag list used for the membership checks below (case/space safe).
+EX_TAGS_LC="$(printf '%s' "$EX_TAGS" | tr 'A-Z' 'a-z' | tr -d ' ' )"
 # Shared flags for every group; the rate/concurrency pair is added per group so the
 # noisy groups can use a lower rate without duplicating the whole array.
 BASE_CORE=(
@@ -99,7 +101,7 @@ BASE_CORE=(
 # deliberately selects fuzz templates (wordpress/backup/config), so include it —
 # unless the operator explicitly excluded `fuzz` in the config/--exclude-tags.
 FUZZ_ITAG=()
-case ",${EX_TAGS}," in
+case ",${EX_TAGS_LC}," in
     *,fuzz,*) : ;;
     *) FUZZ_ITAG=(-itags fuzz) ;;
 esac
@@ -137,8 +139,8 @@ COMMON_NOISY=("${COMMON_BASE[@]}" -rate-limit "$NOISY_RATE" -bulk-size 1 -c 1)
 # --rate-limit in the deep CVE sweep (documented: --noisy-rate-limit covers noisy-*
 # groups and the deep default-login pass only).
 DEEP_EX_ARGS=()
-case ",${EX_TAGS}," in *,default-login,*) : ;; *) DEEP_EX_ARGS+=(-etags default-login) ;; esac
-case ",${EX_TAGS}," in *,fuzz,*) : ;; *) DEEP_EX_ARGS+=(-etags fuzz) ;; esac
+case ",${EX_TAGS_LC}," in *,default-login,*) : ;; *) DEEP_EX_ARGS+=(-etags default-login) ;; esac
+case ",${EX_TAGS_LC}," in *,fuzz,*) : ;; *) DEEP_EX_ARGS+=(-etags fuzz) ;; esac
 COMMON_DEEP=("${BASE_CORE[@]}" ${DEEP_EX_ARGS[@]+"${DEEP_EX_ARGS[@]}"}
              -rate-limit "$RATE" -bulk-size "$NUC_CONC" -c "$NUC_CONC")
 [[ "$HEADLESS" == 1 ]] && COMMON_DEEP+=(-headless)
@@ -209,7 +211,7 @@ if [[ "$DEEP" == 1 ]]; then
             [[ "$n_out" -gt 0 ]] && log "heads-up: ${n_out} live host(s) outside [${SCOPE_ROOTS}] — still included in deep sweep"
         fi
         log "DEEP: generic sweep over $(wc -l < "$LIVE" | tr -d ' ') live host(s) — this is the slow one"
-        [[ "$HEADLESS" == 0 ]] && log "NOTE: deep broad sweeps run at ${RATE}/s (OOB/interactsh CVE templates included at the global rate; default-login runs at ${NOISY_RATE}/s; fuzz excluded from the broad sweeps)"
+        log "NOTE: deep broad sweeps run at ${RATE}/s (OOB/interactsh CVE templates included at the global rate; default-login runs at ${NOISY_RATE}/s; fuzz excluded from the broad sweeps)"
         if [[ "$DRY_RUN" == 1 ]]; then
             log "dry-run: deep sweep skipped"
         else

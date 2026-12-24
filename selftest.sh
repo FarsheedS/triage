@@ -223,10 +223,13 @@ res = subprocess.run([sys.executable, "-I", str(HERE / "lib" / "plan_targets.py"
                 "--out", str(WORK / "out")], capture_output=True, timeout=60)
 assert res.returncode == 0, res.stderr.decode(errors="replace")
 plan = {}
+plan_noisy = {}
 for line in (WORK / "out" / "nuclei" / "target_plan.tsv").read_text().splitlines()[1:]:
-    tpl, hosts, sev, strength, reason = line.split("\t")
+    tpl, hosts, sev, strength, reason, noisy = line.split("\t")
     for h in hosts.split(","):
         plan.setdefault(h, {})[tpl] = reason
+        if noisy == "yes":
+            plan_noisy[tpl] = True
 cdn, selfh = plan["cdn.app.example.com"], plan["self.app.example.com"]
 assert set(cdn) == core_paths and set(cdn.values()) == {"generic-core"}, cdn
 assert set(core_paths) <= set(selfh) and len(selfh) > len(cdn), (len(selfh), len(cdn))
@@ -243,6 +246,10 @@ for f in plan_dir.glob("*.templates.txt"):
         assert not (set(f.read_text().split()) & noisy_tpls), f"normal group carries noisy templates: {f}"
 assert any(f.name.startswith("noisy-") and "self.app.example.com" in f.read_text()
            for f in plan_dir.glob("noisy-*.targets.txt")), "self-hosted host's noisy group missing"
+assert {"default-logins/vendor/x.yaml", "fuzz/backup.yaml", "oob/x.yaml"} <= set(plan_noisy), sorted(plan_noisy)
+assert not (set(plan_noisy) & core_paths), plan_noisy
+tpl_rows = [l.split("\t") for l in (WORK / "out" / "nuclei" / "target_plan.tsv").read_text().splitlines()]
+assert all(len(r) == 6 for r in tpl_rows), "target_plan.tsv must have 6 columns"
 print("PLAN-OK")
 PY
 )
@@ -338,14 +345,14 @@ probed=$(cut -f1 "$PS/hunt/checks/sensitive_paths.tsv" | grep -v '^host$' | sort
   || no "probe host order ignores the root status: probed $probed"
 
 echo "── skim: path and takeover signals without false positives ──"
-skim_out=$(python3 -I - "$HERE/lib" <<'PY' 2>&1
+skim_out=$(python3 -I - "$HERE/lib" "$TMP" <<'PY' 2>&1
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import common as C, skim as S
 
 class Sig(list):
-    path = Path(sys.argv[1]) / "cname_records_test.tsv"
+    path = Path(sys.argv[2]) / "cname_records_test.tsv"
     def add(self, sev, cat, target, evidence, action=""):
         self.append((sev, cat, target, evidence))
 def paths(urls, host="a.example.com"):
@@ -693,6 +700,13 @@ nq_norm=$(grep 'aaa.templates.txt' "$NQ/log1"); nq_noisy=$(grep 'noisy-bbb.templ
 : > "$NQ/log2"
 PATH="$NQ/bin:$PATH" FAKE_NUCLEI_LOG="$NQ/log2" bash "$HERE/lib/run_nuclei.sh" "$NQ/h" --rate-limit 60 --exclude-tags dos,fuzz >/dev/null 2>&1
 ! grep -q -- '-itags fuzz' "$NQ/log2" && ok "fuzz excluded via --exclude-tags is not re-included by -itags" || no "-itags fuzz overrode an explicit fuzz exclusion"
+: > "$NQ/log2b"
+PATH="$NQ/bin:$PATH" FAKE_NUCLEI_LOG="$NQ/log2b" bash "$HERE/lib/run_nuclei.sh" "$NQ/h" --rate-limit 60 --exclude-tags " dos , Fuzz " >/dev/null 2>&1
+! grep -q -- '-itags fuzz' "$NQ/log2b" && ok "tag exclusion check is case/whitespace-insensitive" || no "uppercase/padded fuzz exclusion not honored"
+: > "$NQ/log2c"
+PATH="$NQ/bin:$PATH" FAKE_NUCLEI_LOG="$NQ/log2c" bash "$HERE/lib/run_nuclei.sh" "$NQ/h" --rate-limit 60 --headless >/dev/null 2>&1
+grep 'noisy-bbb.templates.txt' "$NQ/log2c" | grep -q -- '-headless' && grep 'aaa.templates.txt' "$NQ/log2c" | grep -q -- '-headless' \
+  && ok "--headless is inherited by noisy groups" || no "--headless not passed to noisy groups"
 : > "$NQ/log3"; nq_out=$(PATH="$NQ/bin:$PATH" FAKE_NUCLEI_LOG="$NQ/log3" bash "$HERE/lib/run_nuclei.sh" "$NQ/h" --rate-limit 5 --noisy-rate-limit 50 2>&1)
 grep -q 'clamping to 5' <<< "$nq_out" && grep 'noisy-bbb.templates.txt' "$NQ/log3" | grep -q -- '-rate-limit 5 ' \
   && ok "noisy rate above --rate-limit is clamped to --rate-limit" || no "noisy rate not clamped: $nq_out"

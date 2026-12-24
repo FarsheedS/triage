@@ -86,13 +86,6 @@ url_host() {
     printf '%s' "$h"
 }
 
-# Is this URL an http(s) URL on a host under the authorized roots (heads-up only)?
-url_in_scope() {
-    local u="$1"
-    case "$u" in http://*|https://*) ;; *) return 1 ;; esac
-    [[ -s "$ROOTS_FILE" ]] && host_in_scope "$(url_host "$u")"
-}
-
 HOSTS_FILE="$FINAL/final_live_web_servers.txt"
 # An unfinished metho run has no final/ yet: fall back to the per-root live lists.
 if [[ ! -s "$HOSTS_FILE" ]]; then

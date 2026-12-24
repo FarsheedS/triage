@@ -187,6 +187,8 @@ def main():
         "                       one UNAUTHENTICATED GET each; a 200+body is an IDOR/authz lead ONLY if\n"
         "                       the resource is actually private (a public GitLab repo returns 200 too).\n"
         "graphql_endpoints.txt  GraphQL endpoints — introspection probe (is the schema public?).\n"
+        "                       Only URLs on authorized roots are here; out-of-root URLs are in\n"
+        "                       *_out-of-scope.txt (never read by commands.sh).\n"
         "commands.sh            the rate-limited, time-boxed checks for the three files above.\n"
         "out/                   results (recreated each run): unauth_probes.tsv, unauth_hits.txt,\n"
         "                       dast.jsonl, dalfox.json, sqlmap/.\n")
